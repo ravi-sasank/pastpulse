@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import {
-  BrainCircuit, CircleCheck, CircleDashed, ClipboardList, GraduationCap, History, LoaderCircle, Moon, Plus, Search, Sun,
-  TriangleAlert, Unplug, UserPlus,
+  BrainCircuit, ClipboardList, GraduationCap, LoaderCircle, Plus, Search, ChevronRight, Keyboard, TriangleAlert, Unplug, UserPlus,
 } from 'lucide-react'
 import { api, ApiError } from './api'
 import { BACKEND_VERSION, NAME } from './brand'
 import {
-  ClearDialog, HandoverDialog, NoteDialog, PatientDialog, ResultsDialog, TreatmentDialog, WrongDialog,
+  ClearDialog, Dialog, HandoverDialog, NoteDialog, PatientDialog, ResultsDialog, TreatmentDialog, WrongDialog,
 } from './dialogs'
-import { dollars, inRange, list } from './format'
+import { dollars, inRange } from './format'
+import Home from './Home'
 import Intro, { shouldPlayIntro } from './Intro'
 import Patient, { type ReplayState } from './Patient'
+import Proof from './Proof'
+import Patients from './Patients'
+import Compare from './Compare'
+import Palette, { type Jump } from './Palette'
+import Toasts, { type Toast } from './Toasts'
+import TopNav, { type Page } from './TopNav'
+import { wardStatus } from './wardStatus'
+import WardHandover from './WardHandover'
 import type {
-  Alert, Card, HandoverNote, PatientView, RememberedEvent, TestInfo, Trace, Usage,
+  Alert, Card, HandoverNote, PatientView, RememberedEvent, TestInfo, Trace, Usage, WardHandover as Ward,
 } from './types'
 
 export type DialogState =
@@ -24,17 +32,8 @@ export type DialogState =
   | { type: 'patient' }
   | { type: 'treatment' }
   | { type: 'handover'; note: HandoverNote }
-
-function wardStatus(card: Card, memoryOn: boolean) {
-  const out = { tone: 'danger', Icon: TriangleAlert, text: 'Out of range' }
-  if (!memoryOn) return inRange(card) ? { tone: 'clear', Icon: CircleCheck, text: 'In range' } : out
-  return {
-    review: { tone: inRange(card) ? 'watch' : 'danger', Icon: History, text: `Review ${list([...new Set(card.alerts)])}` },
-    clear: { tone: 'clear', Icon: CircleCheck, text: 'Nothing to review' },
-    not_checked: { tone: 'plain', Icon: CircleDashed, text: 'Memory not read' },
-    memory_unavailable: { tone: 'danger', Icon: Unplug, text: 'Memory unavailable' },
-  }[card.status]
-}
+  | { type: 'keys' }
+  | { type: 'find' }
 
 // The whole ward in one line: one segment for each patient, then the counts in words.
 function WardSummary({ cards, memoryOn }: { cards: Card[]; memoryOn: boolean }) {
@@ -68,13 +67,20 @@ function useTheme() {
   return [theme, () => setTheme(theme === 'night' ? 'day' : 'night')] as const
 }
 
+const PAGES = ['patients', 'handover', 'tested', 'compare']
+
 export default function App() {
   const [theme, switchTheme] = useTheme()
   const [intro, setIntro] = useState(shouldPlayIntro)
   const [usage, setUsage] = useState<Usage | null>(null)
   const [cards, setCards] = useState<Card[]>([])
   const [tests, setTests] = useState<TestInfo[]>([])
-  const [selected, setSelected] = useState(() => decodeURIComponent(location.hash.slice(1)))
+  // Where we are. A link such as #venkat opens that patient. #handover and #tested open those pages.
+  const start0 = decodeURIComponent(location.hash.slice(1))
+  const [page, setPage] = useState<Page>(() =>
+    PAGES.includes(start0) ? (start0 as Page) : start0 && start0 !== 'home' ? 'patient' : 'home')
+  const [selected, setSelected] = useState(() => (page === 'patient' ? start0 : ''))
+  const [ward, setWard] = useState<Ward | null>(null)
   const [view, setView] = useState<PatientView | null>(null)
   const [memoryOn, setMemoryOn] = useState(true)
   const [reading, setReading] = useState('') // id of the patient whose memory is being read
@@ -85,7 +91,14 @@ export default function App() {
   const [replay, setReplay] = useState<ReplayState | null>(null)
   // What each patient's latest memory read did. Fresh means it happened in this window.
   const [traces, setTraces] = useState<Record<string, { data: Trace; fresh: boolean }>>({})
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const notify = useCallback((text: string) => {
+    const id = Date.now() + Math.random()
+    setToasts((now) => [...now.slice(-2), { id, text }])
+    setTimeout(() => setToasts((now) => now.filter((toast) => toast.id !== id)), 3200)
+  }, [])
   const current = useRef(selected)
+  const where = useRef<string>(start0 || 'home') // what the address bar says, so a pasted link is noticed
 
   // A slow reply must not replace the patient the doctor has opened since.
   const show = useCallback((id: string, next: PatientView) => {
@@ -102,7 +115,9 @@ export default function App() {
   const open = useCallback(async (id: string) => {
     if (current.current !== id) setReplay(null)
     current.current = id
+    where.current = id
     setSelected(id)
+    setPage('patient')
     history.replaceState(null, '', `#${encodeURIComponent(id)}`)
     show(id, await api.patient(id))
     // What the last read did is free to show, and only exists if one happened.
@@ -110,6 +125,22 @@ export default function App() {
       if (data.steps.length) setTraces((now) => (now[id]?.fresh ? now : { ...now, [id]: { data, fresh: false } }))
     }).catch(() => { /* the trace is only a bonus */ })
   }, [show])
+
+  // Leaves the patient pages. The patient on screen is forgotten, so no other patient flashes up.
+  const leave = useCallback((next: Page) => {
+    current.current = ''
+    where.current = next
+    setSelected('')
+    setView(null)
+    setReplay(null)
+    setPage(next)
+    history.replaceState(null, '', `${location.pathname}${location.search}#${next}`)
+  }, [])
+  const openHome = useCallback(() => leave('home'), [leave])
+  const openPage = useCallback(async (next: 'patients' | 'handover' | 'tested' | 'compare') => {
+    leave(next)
+    if (next === 'handover') setWard(await api.wardHandover())
+  }, [leave])
 
   const attempt = useCallback(async (work: () => Promise<unknown>) => {
     try {
@@ -125,10 +156,25 @@ export default function App() {
   const start = useCallback(() => attempt(async () => {
     const [newCards, newTests] = await Promise.all([refresh(), api.tests()])
     setTests(newTests)
-    const first = newCards.find((card) => card.id === current.current) ?? newCards[0]
-    if (first) await open(first.id)
-  }), [attempt, open, refresh])
+    const wanted = newCards.find((card) => card.id === current.current)
+    if (wanted) await open(wanted.id)
+    else if (current.current) openHome() // that patient no longer exists
+    else if (where.current === 'handover') setWard(await api.wardHandover())
+  }), [attempt, open, openHome, refresh])
   useEffect(() => { start() }, [start])
+
+  // A link pasted into this tab, or the address edited by hand, should go there.
+  useEffect(() => {
+    const follow = () => {
+      const id = decodeURIComponent(location.hash.slice(1)) || 'home'
+      if (id === where.current) return
+      if (id === 'home') openHome()
+      else if (PAGES.includes(id)) attempt(() => openPage(id as 'patients' | 'handover' | 'tested' | 'compare'))
+      else attempt(() => open(id))
+    }
+    window.addEventListener('hashchange', follow)
+    return () => window.removeEventListener('hashchange', follow)
+  }, [attempt, open, openHome, openPage])
 
   // Keep trying while the backend is out of reach.
   useEffect(() => {
@@ -171,6 +217,7 @@ export default function App() {
         if (data?.steps.length) setTraces((now) => ({ ...now, [id]: { data, fresh: true } }))
         await refresh()
       }
+      notify(ids.length === 1 ? 'Memory read' : `Memory read for ${ids.length} patients`)
     } finally {
       setReading('')
     }
@@ -181,6 +228,7 @@ export default function App() {
     const id = view!.patient.id
     show(id, await send(id, body as never))
     await refresh()
+    notify('Saved')
   }
 
   async function addPatient(body: unknown) {
@@ -188,6 +236,35 @@ export default function App() {
     await refresh()
     setSearch('')
     await open(next.patient.id)
+    notify(`${next.patient.name} added`)
+  }
+
+  // The browser tab names where you are.
+  useEffect(() => {
+    const names: Record<string, string> = { home: 'Home', patients: 'Patients', handover: 'Ward handover', tested: 'How it was tested', compare: 'Compare' }
+    const who = page === 'patient' ? view?.patient.name : names[page]
+    document.title = who ? `${who} · ${NAME}` : NAME
+  }, [page, view, ])
+
+  // Keyboard: / or Cmd+K finds, ? lists the shortcuts. Ignored while typing or in a dialog.
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      const el = event.target as HTMLElement
+      const typing = el.closest('input, textarea, select, dialog, [contenteditable]')
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setDialog({ type: 'find' }); return }
+      if (typing || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === '/') { event.preventDefault(); setDialog({ type: 'find' }) }
+      if (event.key === '?') setDialog({ type: 'keys' })
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  }, [])
+
+  const jump = (to: Jump) => {
+    close()
+    if ('patient' in to) { const id = to.patient; attempt(() => open(id)) }
+    else if (to.to === 'home') openHome()
+    else { const next = to.to; attempt(() => openPage(next)) }
   }
 
   const watch = () => attempt(async () => {
@@ -203,15 +280,20 @@ export default function App() {
   const close = () => setDialog(null)
   const cost = usage?.cost_per_history_check_usd ?? 0
   const unread = cards.filter((card) => card.status === 'not_checked').map((card) => card.id)
-  const loading = view?.patient.id !== selected
+  const side = page === 'patient' // the patient list shows beside patient pages only
+  const loading = side && view?.patient.id !== selected
   const canReplay = Boolean(view?.history_up_to_date && view.records.length)
   const listed = cards.filter((card) => card.name.toLowerCase().includes(search.trim().toLowerCase()))
 
   return (
-    <div className={`app ${memoryOn ? 'with-memory' : 'without-memory'}`}>
-      <AnimatePresence>{intro && <Intro onDone={() => setIntro(false)} />}</AnimatePresence>
-      <aside className="ward">
-        <h1 className="brand"><img src="/icon.svg" alt="" width={26} height={26} />{NAME}</h1>
+    <MotionConfig reducedMotion="user">
+    <AnimatePresence>{intro && <Intro onDone={() => setIntro(false)} />}</AnimatePresence>
+    <TopNav page={page} selected={selected} cards={cards} usage={usage} theme={theme} onTheme={switchTheme}
+      onHome={openHome} onSearch={() => setDialog({ type: 'find' })} onGo={(next) => attempt(() => openPage(next))}
+      onOpen={(id) => attempt(() => open(id))} onAdd={() => setDialog({ type: 'patient' })} />
+    <div className={`app ${memoryOn ? 'with-memory' : 'without-memory'}${side ? '' : ' at-home'}`}>
+      <aside className="ward" inert={!side}>
+        <div className="ward-inner">
         {cards.length > 0 && <WardSummary cards={cards} memoryOn={memoryOn} />}
         {cards.length > 7 && (
           <label className="search">
@@ -249,12 +331,7 @@ export default function App() {
             <span>Read memory for {unread.length} patients{cost > 0 && <small>Up to {dollars(cost * unread.length)}</small>}</span>
           </button>
         )}
-        {usage && (
-          <p className="mode">
-            <strong>{usage.mode === 'practice' ? 'Practice mode' : 'Live memory'}</strong>
-            {usage.mode === 'practice' ? 'Free, with sample answers' : `${dollars(usage.estimated_cost_usd)} of credit used`}
-          </p>
-        )}
+        </div>
       </aside>
 
       <main aria-busy={loading}>
@@ -273,8 +350,30 @@ export default function App() {
             </p>
           </div>
         )}
-        {/* Locked while another patient is opening, so nothing is saved to the wrong one. */}
+        <motion.div key={page} className="page-fade" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: 'easeOut' }}>
+        {page === 'home' ? (
+          <Home cards={cards} usage={usage} reading={reading} unread={unread} cost={cost}
+            onOpen={(id) => attempt(() => open(id))} onRead={() => readMemory(unread)}
+            onWard={() => attempt(() => openPage('handover'))}
+            onProof={() => attempt(() => openPage('tested'))} onAdd={() => setDialog({ type: 'patient' })} />
+        ) : page === 'patients' ? (
+          <Patients cards={cards} reading={reading} onOpen={(id) => attempt(() => open(id))}
+            onAdd={() => setDialog({ type: 'patient' })} />
+        ) : page === 'compare' ? (
+          <Compare cards={cards} />
+        ) : page === 'handover' ? (
+          <WardHandover ward={ward} />
+        ) : page === 'tested' ? (
+          <Proof />
+        ) : (
+        /* Locked while another patient is opening, so nothing is saved to the wrong one. */
         <div className="sheet" inert={loading}>
+          <nav className="crumbs" aria-label="Where you are">
+            <button className="ghost" onClick={openHome}>Home</button>
+            <ChevronRight size={15} aria-hidden="true" />
+            <span aria-current="page">{view?.patient.name ?? '…'}</span>
+          </nav>
           <div className="toolbar">
             <div className="switch" role="group" aria-label="Memory">
               {[false, true].map((on) => (
@@ -294,13 +393,9 @@ export default function App() {
               </button>
               <button disabled={Boolean(replay)} onClick={() => attempt(async () => {
                 setDialog({ type: 'handover', note: await api.handover(selected) })
-              })}><ClipboardList size={18} />Handover</button>
+              })}><ClipboardList size={18} />Handover note</button>
               <button disabled={Boolean(replay)} onClick={() => setDialog({ type: 'results' })}><Plus size={18} />Results</button>
               <button disabled={Boolean(replay)} onClick={() => setDialog({ type: 'note' })}><Plus size={18} />Note</button>
-              <button className="icon" onClick={switchTheme}
-                aria-label={theme === 'night' ? 'Switch to day colours' : 'Switch to night colours'}>
-                {theme === 'night' ? <Sun size={19} /> : <Moon size={19} />}
-              </button>
             </div>
           </div>
 
@@ -310,14 +405,27 @@ export default function App() {
                 animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
                 <Patient view={view} memoryOn={memoryOn} cost={cost} busy={reading === view.patient.id}
                   trace={traces[view.patient.id] ?? null}
-                  askCost={usage?.cost_per_question_usd ?? 0} onAsked={() => { refresh() }}
+                  askCost={usage?.cost_per_question_usd ?? 0} orderCost={usage?.cost_per_order_check_usd ?? 0} onAsked={() => { refresh() }}
                   onRead={() => readMemory([view.patient.id])}
                   onUndo={(correction) => attempt(() => save(api.undoCorrection)(correction.id))}
                   onDialog={setDialog} replay={replay} onStep={step} onCloseReplay={() => setReplay(null)} />
               </motion.div>
             </AnimatePresence>
-          ) : !error && <p className="empty">Opening the ward…</p>}
+          ) : !error && (
+            <div className="skeleton" aria-label="Opening the patient">
+              <i /><i /><i /><i />
+            </div>
+          )}
         </div>
+        )}
+        </motion.div>
+        <footer className="foot">
+          <span>{NAME}. Invented patients, for a demo. The app points things out. The doctor decides.</span>
+          <span>
+            <a href="https://hindsight.vectorize.io/" target="_blank" rel="noreferrer">Memory by Hindsight</a>
+            <button className="ghost" onClick={() => setDialog({ type: 'keys' })}><Keyboard size={15} />Shortcuts</button>
+          </span>
+        </footer>
       </main>
 
       {view && dialog?.type === 'clear' && (
@@ -334,7 +442,20 @@ export default function App() {
       {view && dialog?.type === 'treatment' && (
         <TreatmentDialog patient={view.patient} onClose={close} onSave={save(api.setTreatment)} />
       )}
+      {dialog?.type === 'find' && <Palette cards={cards} onGo={jump} onClose={close} />}
+      {dialog?.type === 'keys' && (
+        <Dialog title="Keyboard shortcuts" onClose={close} className="keys">
+          <dl>
+            <dt><kbd>/</kbd> or <kbd>⌘</kbd> <kbd>K</kbd></dt><dd>Find a patient or a page</dd>
+            <dt><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></dt><dd>Move and open in the finder</dd>
+            <dt><kbd>?</kbd></dt><dd>Show this list</dd>
+            <dt><kbd>Esc</kbd></dt><dd>Close a menu or window</dd>
+          </dl>
+        </Dialog>
+      )}
       {dialog?.type === 'handover' && <HandoverDialog note={dialog.note} onClose={close} />}
     </div>
+    <Toasts toasts={toasts} />
+    </MotionConfig>
   )
 }

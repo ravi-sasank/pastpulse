@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from aiohttp import ClientConnectorError
 
-from .clinical import SYSTEMS, TESTS, clean
+from .clinical import SYSTEMS, TESTS, clean, contains, family_of
 
 PRICE_PER_QUESTION = 0.05  # US dollars for one Hindsight "reflect", December 2026
 TIME_ZONE = "Asia/Kolkata"
@@ -52,6 +52,34 @@ SCHEMA = {
         },
     },
     "required": ["events"],
+}
+
+
+# For "Check a new order": past reactions to one medicine or to its relatives.
+ORDER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reactions": {
+            "type": "array",
+            "description": "Every past reaction listed in the answer. Empty if none.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "medicine": {"type": "string",
+                                 "description": "The medicine named after Medicine."},
+                    "what_happened": {"type": "string"},
+                    "date": {"type": "string"},
+                    "effect": {"type": "string"},
+                    "same_medicine": {"type": "boolean",
+                                      "description": "true only if the answer says "
+                                                     "Same medicine: yes"},
+                },
+                "required": ["medicine", "what_happened", "date", "effect",
+                             "same_medicine"],
+            },
+        },
+    },
+    "required": ["reactions"],
 }
 
 
@@ -100,6 +128,33 @@ def build_question(patient):
     )
 
 
+def build_order_question(medicine):
+    # Only the medicine is named. Nothing about today's results is included.
+    return (
+        f"A doctor is about to order {medicine} for this patient. Search the records "
+        f"for every time this patient had a reaction, allergy, bleed, injury or "
+        f"dangerous reading linked to {medicine}, or to a different medicine of the "
+        "same kind or family.\n\n"
+        "Write one line for each in exactly this form:\n"
+        "Medicine: the medicine the records name | Event: what happened | "
+        "Date: YYYY-MM-DD | Effect: the symptoms, the complication or the treatment, "
+        f"in the records' own words | Same medicine: yes if the records name {medicine} "
+        "itself, no if only a related medicine\n\n"
+        "Use only what the records say. If there is no such reaction, write "
+        "'No reaction recorded'."
+    )
+
+
+def is_order_readable(output):
+    return (isinstance(output, dict) and isinstance(output.get("reactions"), list)
+            and all(isinstance(r, dict)
+                    and all(isinstance(r.get(key), str) for key in
+                            ("medicine", "what_happened", "date", "effect"))
+                    and r["what_happened"].strip()
+                    and isinstance(r.get("same_medicine"), bool)
+                    for r in output["reactions"]))
+
+
 def is_readable(output):
     """Check the shape of a reply before trusting it."""
     allowed = {*SYSTEMS, "other"}
@@ -135,6 +190,7 @@ class HindsightMemory:
     # Asked twice, because one answer can miss something. Either can raise an alert.
     questions_per_read = 2
     questions_per_ask = 1
+    questions_per_order = 1
 
     def __init__(self, base_url, api_key):
         from hindsight_client import Hindsight
@@ -179,6 +235,23 @@ class HindsightMemory:
         return Answer(text=reply.text.strip(), memories=[
             {"text": fact.text, "record_id": fact.document_id} for fact in facts])
 
+    async def check_order(self, patient, medicine, records):
+        """Past reactions to this medicine or its relatives. Costs one question."""
+        try:
+            reply = await try_twice(lambda: self.client.areflect(
+                bank_id=patient["bank_id"], query=build_order_question(medicine),
+                budget="mid", response_schema=ORDER_SCHEMA, include_facts=True))
+        except Exception as error:
+            raise MemoryUnavailable(explain(error)) from error
+        if not is_order_readable(reply.structured_output):
+            raise MemoryUnavailable(reply.structured_output_error
+                                    or "Hindsight's reply could not be read.")
+        facts = (reply.based_on.memories or []) if reply.based_on else []
+        return Answer(
+            events=reply.structured_output["reactions"],
+            memories=[{"text": fact.text, "record_id": fact.document_id}
+                      for fact in facts])
+
     async def _ask(self, bank, question):
         try:
             reply = await try_twice(lambda: self.client.areflect(
@@ -217,6 +290,7 @@ class PracticeMemory:
     mode = "practice"
     questions_per_read = 0
     questions_per_ask = 0
+    questions_per_order = 0
 
     async def close(self):
         pass
@@ -235,6 +309,26 @@ class PracticeMemory:
                 if found else "The records do not say.")
         return Answer(text=text, memories=[{"text": r["text"], "record_id": r["id"]}
                                            for r in found])
+
+    async def check_order(self, patient, medicine, records):
+        """No model here: use the hand-written events and a short list of relatives."""
+        names = family_of(medicine)
+        same = clean(medicine)
+        found = []
+        for record in records:
+            for event in record.get("practice_events", []):
+                text = clean(" ".join([event["what_happened"], event["effect"],
+                                       *event["linked_to"]]))
+                if not any(contains(text, name) for name in names):
+                    continue
+                # Name the medicines the record links, as the record writes them.
+                named = [link for link in event["linked_to"]
+                         if any(contains(clean(link), name) for name in names)]
+                found.append({"medicine": ", ".join(named) or medicine,
+                              "what_happened": event["what_happened"],
+                              "date": event["date"], "effect": event["effect"],
+                              "same_medicine": contains(text, same)})
+        return Answer(events=found)
 
     async def read_history(self, patient, records):
         """Use the events written by hand beside each sample record."""

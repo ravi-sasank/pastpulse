@@ -59,6 +59,12 @@ class NewPatient(Entry):
         description="Current medicines and recent procedures, such as 'contrast dye'.")
 
 
+class Order(BaseModel):
+    medicine: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2,
+                                               max_length=60,
+                                               pattern=r"^[A-Za-z][A-Za-z0-9 .,()/+-]*$")]
+
+
 class Question(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3,
                                                max_length=300)]
@@ -212,6 +218,11 @@ def create_app(store=None, memory=None, max_questions=None):
         """Mode, questions asked and estimated cost."""
         return agent.usage()
 
+    @app.get("/api/handover")
+    def ward_handover():
+        """A handover for every patient, those who need review first. Free."""
+        return agent.ward_handover()
+
     @app.get("/api/tests")
     def tests():
         """The tests the app understands, with their ranges for men."""
@@ -249,6 +260,11 @@ def create_app(store=None, memory=None, max_questions=None):
     async def ask(patient_id: Known, body: Question):
         """Ask one free question of this patient's memory. Costs one question."""
         return await agent.ask(patient_id, body.question)
+
+    @app.post("/api/patients/{patient_id}/order")
+    async def order(patient_id: Known, body: Order):
+        """Before a medicine is ordered, look for earlier reactions. Costs one question."""
+        return await agent.check_order(patient_id, body.medicine)
 
     @app.get("/api/patients/{patient_id}/trace")
     def trace(patient_id: Known):

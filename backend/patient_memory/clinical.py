@@ -164,3 +164,25 @@ def matching_events(system, history, exposures):
         if system in systems_of(event) and event["harmed"] and causes:
             found.append({**event, "present_again": causes})
     return found
+
+
+# Medicines that cause the same kind of trouble. Practice mode uses this to decide
+# whether an earlier reaction counts for a new order. Live mode asks Hindsight.
+DRUG_FAMILIES = {
+    "NSAIDs": ["diclofenac", "ibuprofen", "naproxen", "ketorolac", "aceclofenac",
+               "etoricoxib", "indomethacin", "aspirin"],
+    "heparins": ["heparin", "enoxaparin", "dalteparin", "fondaparinux"],
+    "penicillins": ["penicillin", "amoxicillin", "ampicillin", "piperacillin",
+                    "cloxacillin", "amoxicillin with clavulanate"],
+    "insulins": ["insulin", "glargine", "detemir", "lispro", "aspart", "degludec"],
+    "contrast agents": ["contrast", "iohexol", "iodixanol", "gadolinium"],
+}
+
+
+def family_of(medicine):
+    """Every name that should count as the same medicine: itself and its relatives."""
+    name = clean(medicine)
+    for members in DRUG_FAMILIES.values():
+        if any(contains(name, member) or contains(member, name) for member in members):
+            return sorted({name, *members})
+    return [name]

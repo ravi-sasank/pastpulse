@@ -47,7 +47,7 @@ export default function AskMemory({ id, name, cost, onAsked }: Props) {
       <h3><MessageCircleQuestion size={18} aria-hidden="true" />Ask {name}’s memory</h3>
       <form onSubmit={submit}>
         <input type="text" aria-label="Your question" maxLength={300} value={question}
-          placeholder="For example: has he reacted to contrast dye before?"
+          placeholder="For example: has this patient reacted to contrast dye before?"
           onChange={(e) => setQuestion(e.target.value)} disabled={busy} />
         <button className="primary" type="submit" disabled={busy || question.trim().length < 3}>
           {busy && <LoaderCircle className="spin" size={18} />}

@@ -554,7 +554,7 @@ def test_other_websites_cannot_change_data_or_spend_credits(tmp_path):
 def test_browser_always_checks_for_a_new_version(app):
     assert app.get("/api/patients").headers["cache-control"] == "no-store"
     assert app.get("/").headers["cache-control"] == "no-cache"
-    assert app.get("/api/status").json()["version"] == 9
+    assert app.get("/api/status").json()["version"] == 10
 
 
 def test_backup_is_complete_and_old_ones_are_removed(tmp_path):
@@ -780,3 +780,125 @@ def test_a_question_stops_at_the_credit_limit(tmp_path, monkeypatch):
     app = make(tmp_path, HindsightMemory("http://test", "key"), limit=1)
     assert app.post("/api/patients/venkat/ask", json={"question": "First?"}).status_code == 200
     assert app.post("/api/patients/venkat/ask", json={"question": "Second?"}).status_code == 429
+
+
+# ------------------------------------------------------------ check a new order
+def order(app, patient_id, medicine):
+    return app.post(f"/api/patients/{patient_id}/order", json={"medicine": medicine})
+
+
+def test_a_related_medicine_is_flagged_with_its_record(app):
+    body = order(app, "suresh", "Ibuprofen").json()
+    assert body["verdict"] == "review" and body["already_taking"] is False
+    [reaction] = body["reactions"]
+    assert reaction["date"] == "2025-08-18" and reaction["same_medicine"] is False
+    assert reaction["record_id"] and "related medicine" in body["summary"]
+    assert any("bleeding stomach ulcer" in source["text"] for source in body["sources"])
+
+
+def test_the_same_medicine_is_flagged_and_noticed_as_already_taken(app):
+    body = order(app, "suresh", "diclofenac").json()
+    assert body["verdict"] == "review" and body["already_taking"] is True
+    assert body["reactions"][0]["same_medicine"] is True
+    assert body["summary"] == "This patient reacted to diclofenac before."
+
+
+def test_no_reaction_is_never_called_safe(app):
+    body = order(app, "venkat", "metformin").json()
+    assert body["verdict"] == "none_recorded" and body["reactions"] == []
+    assert "not clearance" in body["summary"] and "safe" not in body["summary"].lower()
+
+
+def test_the_matched_pair_differs_on_contrast_dye(app):
+    assert order(app, "venkat", "contrast dye").json()["verdict"] == "review"
+    assert order(app, "prakash", "contrast dye").json()["verdict"] == "none_recorded"
+
+
+def test_a_first_visit_has_nothing_to_check_against(app):
+    assert order(app, "lakshmi", "penicillin").json()["verdict"] == "no_records"
+
+
+def test_a_bad_order_is_refused(app):
+    for bad in ("", "x", "<script>alert(1)</script>", "1234", "a" * 61):
+        assert order(app, "venkat", bad).status_code == 422, bad
+    assert order(app, "nobody", "aspirin").status_code == 404
+
+
+def live_order_client(monkeypatch, reply):
+    class Client:
+        def __init__(self, **_):
+            pass
+
+        def __getattr__(self, name):
+            async def call(**values):
+                if name == "areflect":
+                    assert "about to order" in values["query"] and values["include_facts"]
+                    assert "response_schema" in values
+                    return reply
+            return call
+    monkeypatch.setattr("hindsight_client.Hindsight", Client)
+
+
+def test_live_order_check_costs_one_and_untraceable_reactions_are_marked(tmp_path, monkeypatch):
+    live_order_client(monkeypatch, SimpleNamespace(
+        structured_output={"reactions": [{"medicine": "heparin", "what_happened": "heparin reaction",
+                                          "date": "2024-05-18", "effect": "platelets fell",
+                                          "same_medicine": False}]},
+        structured_output_error=None,
+        based_on=SimpleNamespace(memories=[SimpleNamespace(text="heparin", document_id="made-up")])))
+    app = make(tmp_path, HindsightMemory("http://test", "key"))
+    body = order(app, "venkat", "enoxaparin").json()
+    assert body["verdict"] == "review" and body["reactions"][0]["record_id"] is None
+    assert body["sources"] == []  # nothing invented is shown as a record
+    assert app.get("/api/status").json()["questions_used"] == 1
+
+
+def test_an_unreadable_live_reply_is_an_error_not_an_all_clear(tmp_path, monkeypatch):
+    live_order_client(monkeypatch, SimpleNamespace(
+        structured_output=None, structured_output_error="bad", based_on=None))
+    app = make(tmp_path, HindsightMemory("http://test", "key"))
+    reply = order(app, "suresh", "ibuprofen")
+    assert reply.status_code == 502 and "verdict" not in reply.json()
+
+
+def test_an_order_check_stops_at_the_credit_limit(tmp_path, monkeypatch):
+    live_order_client(monkeypatch, SimpleNamespace(
+        structured_output={"reactions": []}, structured_output_error=None, based_on=None))
+    app = make(tmp_path, HindsightMemory("http://test", "key"), limit=1)
+    assert order(app, "suresh", "ibuprofen").status_code == 200
+    assert order(app, "suresh", "naproxen").status_code == 429
+
+
+def test_the_order_check_price_is_reported(tmp_path, monkeypatch):
+    live_order_client(monkeypatch, SimpleNamespace(
+        structured_output={"reactions": []}, structured_output_error=None, based_on=None))
+    live = make(tmp_path, HindsightMemory("http://test", "key"))
+    assert live.get("/api/status").json()["cost_per_order_check_usd"] == 0.05
+
+
+# ------------------------------------------------------------ ward handover
+def test_the_ward_handover_puts_patients_to_review_first(app):
+    for patient_id in ("imran", "prakash"):
+        check(app, patient_id)
+    ward = app.get("/api/handover").json()
+    assert sorted(p["id"] for p in ward["patients"]) == sorted(EVERYONE)
+    order = [p["status"] for p in ward["patients"]]
+    rank = {"review": 0, "memory_unavailable": 1, "not_checked": 2, "clear": 3}
+    assert order == sorted(order, key=rank.get)
+    assert ward["counts"] == {s: order.count(s) for s in rank}
+    assert all(p["points"] and p["title"] for p in ward["patients"])
+
+
+def test_the_ward_handover_never_calls_an_unread_patient_clear(app):
+    ward = app.get("/api/handover").json()
+    prakash = next(p for p in ward["patients"] if p["id"] == "prakash")
+    assert prakash["status"] == "not_checked"
+    assert any("not been checked" in point for point in prakash["points"])
+    assert not any("Nothing else needs review" in point for point in prakash["points"])
+
+
+def test_the_ward_handover_is_free_and_does_not_read_memory(tmp_path):
+    memory = FakeLive()
+    app = make(tmp_path, memory)
+    app.get("/api/handover")
+    assert memory.asked == 0 and app.get("/api/status").json()["questions_used"] == 0

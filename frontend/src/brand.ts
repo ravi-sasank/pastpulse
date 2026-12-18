@@ -2,4 +2,4 @@
 export const NAME = 'PastPulse'
 
 // The backend version this dashboard needs. See VERSION in backend/patient_memory/__init__.py.
-export const BACKEND_VERSION = 9
+export const BACKEND_VERSION = 10

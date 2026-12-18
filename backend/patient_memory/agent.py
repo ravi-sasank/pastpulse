@@ -124,6 +124,78 @@ class Agent:
             return {"question": question, "answer": reply.text, "sources": sources,
                     "unsupported": untraced}
 
+    async def check_order(self, patient_id, medicine):
+        """Before a medicine is ordered: has this patient reacted to it or to a relative?
+
+        Hindsight only reports reactions it finds in the records. Code traces each one to
+        the original record and chooses the wording. "None recorded" is never "safe".
+        """
+        async with self._locks[patient_id]:
+            patient = self.store.patient(patient_id)
+            records = self.store.records(patient_id)
+            taking = any(clinical.contains(clinical.clean(name), clinical.clean(medicine))
+                         or clinical.contains(clinical.clean(medicine), clinical.clean(name))
+                         for name in patient["exposures"])
+            result = {"medicine": medicine, "already_taking": taking, "reactions": [],
+                      "sources": []}
+            if not records:
+                return {**result, "verdict": "no_records",
+                        "summary": "This patient has no records yet, so there is nothing "
+                                   "to check the order against."}
+            if not self.store.reserve_questions(self.memory.questions_per_order,
+                                                self.max_questions):
+                raise LimitReached
+            try:
+                new = [record for record in records if not record["synced"]]
+                await self.memory.sync(patient, new)
+                if self.memory.mode == "live":
+                    self.store.mark_synced(record["id"] for record in new)
+                reply = await self.memory.check_order(patient, medicine, records)
+            except MemoryUnavailable as error:
+                self.store.log(patient_id, "App",
+                               f"An order check for {medicine} could not be answered. {error}")
+                raise
+            found = {}
+            names = clinical.family_of(medicine)
+            for reaction in reply.events:
+                # A reaction is traced only to a record that names the medicine, a
+                # relative, or the medicine Hindsight gave. Loose word matches are not enough.
+                named = {*names, *(clinical.clean(part) for part in reaction["medicine"].split(","))}
+                relevant = [record for record in records if any(
+                    name and clinical.contains(clinical.clean(record["text"]), name)
+                    for name in named)]
+                grounded = ground({**reaction, "body_system": "other", "harmed": True,
+                                   "linked_to": []}, relevant)
+                key = (grounded["record_id"], grounded["date"])
+                old = found.get(key)
+                if old is None or (grounded["same_medicine"] and not old["same_medicine"]):
+                    found[key] = {k: grounded[k] for k in (
+                        "medicine", "what_happened", "date", "effect", "same_medicine",
+                        "record_id", "date_confirmed")}
+            reactions = sorted(found.values(), key=lambda r: when(r), reverse=True)
+            by_id = {record["id"]: record for record in records}
+            seen, sources = set(), []
+            # Records Hindsight used, kept only if they speak of this medicine or a relative.
+            cited = [by_id[m["record_id"]] for m in reply.memories if m["record_id"] in by_id
+                     and any(clinical.contains(clinical.clean(m["text"]), n) for n in names)]
+            for record in [by_id[r["record_id"]] for r in reactions if r["record_id"]] + cited:
+                if record["id"] not in seen:
+                    seen.add(record["id"])
+                    sources.append({"date": record["date"], "kind": record["kind"],
+                                    "text": record["text"]})
+            sources.sort(key=lambda source: source["date"], reverse=True)
+            self.store.log(patient_id, "Staff", f"Checked a new order: {medicine}")
+            if not reactions:
+                return {**result, "verdict": "none_recorded", "sources": sources,
+                        "summary": f"The records mention no reaction to {medicine} or "
+                                   "to similar medicines. This is not clearance."}
+            same = [r for r in reactions if r["same_medicine"]]
+            summary = (f"This patient reacted to {medicine} before." if same else
+                       f"This patient reacted before to a related medicine "
+                       f"({', '.join(sorted({r['medicine'] for r in reactions}))}).")
+            return {**result, "verdict": "review", "reactions": reactions,
+                    "sources": sources, "summary": summary}
+
     def trace(self, patient_id):
         """The steps of the latest read, so the screen can show them as they happen."""
         trace = self._traces.get(patient_id)
@@ -504,10 +576,19 @@ class Agent:
         }[view["status"]])
         if view["status"] == REVIEW and not view["history_up_to_date"]:
             lines.append("Memory is not up to date, so there may be more to review.")
-        return {"title": f"{person['name']}, {person['age']}, {person['sex']}",
+        return {"id": person["id"], "status": view["status"],
+                "title": f"{person['name']}, {person['age']}, {person['sex']}",
                 "summary": person["summary"],
                 "without_memory": view["without_memory"],
                 "points": [line for line in lines if line]}
+
+    def ward_handover(self):
+        """The whole ward for the next doctor, those who need review first. Free."""
+        order = {REVIEW: 0, UNAVAILABLE: 1, NOT_CHECKED: 2, CLEAR: 3}
+        notes = [self.handover(patient["id"]) for patient in self.store.patients()]
+        notes.sort(key=lambda note: order[note["status"]])  # stable: ward order within a group
+        counts = {status: sum(note["status"] == status for note in notes) for status in order}
+        return {"counts": counts, "patients": notes}
 
     def usage(self):
         used = self.store.questions_used()
@@ -517,4 +598,6 @@ class Agent:
                 "cost_per_history_check_usd": round(
                     self.memory.questions_per_read * PRICE_PER_QUESTION, 2),
                 "cost_per_question_usd": round(
-                    self.memory.questions_per_ask * PRICE_PER_QUESTION, 2)}
+                    self.memory.questions_per_ask * PRICE_PER_QUESTION, 2),
+                "cost_per_order_check_usd": round(
+                    self.memory.questions_per_order * PRICE_PER_QUESTION, 2)}

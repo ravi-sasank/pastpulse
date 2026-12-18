@@ -11,11 +11,13 @@ type Save = (body: unknown) => Promise<void>
 // The name is kept for the next form, until the page is closed.
 let lastName = ''
 
-function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+export function Dialog({ title, children, onClose, className }: {
+  title: string; children: ReactNode; onClose: () => void; className?: string
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current!.showModal() }, [])
   return (
-    <dialog ref={ref} onClose={onClose} aria-labelledby="dialog-title">
+    <dialog ref={ref} className={className} onClose={onClose} aria-labelledby="dialog-title">
       <header>
         <h2 id="dialog-title">{title}</h2>
         <button type="button" className="icon" aria-label="Close" onClick={onClose}><X size={20} /></button>

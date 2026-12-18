@@ -4,6 +4,7 @@ import { BrainCircuit, ChevronRight, LoaderCircle, Pencil, ShieldCheck } from 'l
 import type { DialogState } from './App'
 import AlertPanel, { headline } from './AlertPanel'
 import AskMemory from './AskMemory'
+import OrderCheck from './OrderCheck'
 import MemoryThread from './MemoryThread'
 import ReadTrace from './ReadTrace'
 import Replay from './Replay'
@@ -20,6 +21,7 @@ interface Props {
   busy: boolean
   trace: { data: Trace; fresh: boolean } | null
   askCost: number
+  orderCost: number
   onAsked: () => void
   onRead: () => void
   onUndo: (correction: Correction) => void
@@ -72,7 +74,7 @@ function Unfold({ children }: { children: ReactNode }) {
 }
 
 export default function Patient({
-  view: full, memoryOn, cost, busy, trace, askCost, onAsked, onRead, onUndo, onDialog, replay, onStep, onCloseReplay,
+  view: full, memoryOn, cost, busy, trace, askCost, orderCost, onAsked, onRead, onUndo, onDialog, replay, onStep, onCloseReplay,
 }: Props) {
   // A replay swaps in what was known at one step. Everything else on the page stays.
   const view = replay ? { ...full, ...replay.steps[replay.at] } : full
@@ -189,7 +191,10 @@ export default function Patient({
       })}
 
       {memoryOn && !replay && view.records.length > 0 && (
-        <AskMemory id={patient.id} name={patient.name} cost={askCost} onAsked={onAsked} />
+        <>
+          <OrderCheck id={patient.id} name={patient.name} cost={orderCost} onChecked={onAsked} />
+          <AskMemory id={patient.id} name={patient.name} cost={askCost} onAsked={onAsked} />
+        </>
       )}
 
       <Results signals={signals} only={only} />

@@ -111,11 +111,17 @@ export interface Usage {
   estimated_cost_usd: number
   cost_per_history_check_usd: number
   cost_per_question_usd?: number
+  cost_per_order_check_usd?: number
 }
 
 export interface TestInfo { name: string; system: string; unit: string }
 
-export interface HandoverNote { title: string; summary: string; points: string[] }
+export interface HandoverNote { id?: string; status?: Status; title: string; summary: string; points: string[] }
+
+export interface WardHandover {
+  counts: Record<Status, number>
+  patients: (HandoverNote & { id: string; status: Status })[]
+}
 
 // What the latest memory read did, step by step. Read from the backend while it runs.
 export interface TraceStep {
@@ -135,4 +141,24 @@ export interface Asked {
   answer: string
   sources: { date: string; kind: string; text: string }[]
   unsupported: number // facts Hindsight named that could not be traced to a record
+}
+
+// Before a medicine is ordered: earlier reactions to it or to a relative, with their records.
+export interface OrderReaction {
+  medicine: string
+  what_happened: string
+  date: string
+  effect: string
+  same_medicine: boolean
+  record_id: string | null
+  date_confirmed: boolean
+}
+
+export interface OrderCheck {
+  medicine: string
+  verdict: 'review' | 'none_recorded' | 'no_records'
+  summary: string
+  already_taking: boolean
+  reactions: OrderReaction[]
+  sources: { date: string; kind: string; text: string }[]
 }
