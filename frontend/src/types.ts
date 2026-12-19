@@ -162,3 +162,24 @@ export interface OrderCheck {
   reactions: OrderReaction[]
   sources: { date: string; kind: string; text: string }[]
 }
+
+// What Hindsight itself stored for one patient (a free look, no question asked).
+export interface StoredFact {
+  id: string
+  text: string
+  kind: string // 'experience' | 'world' | 'observation'
+  record_id: string
+  from_record: boolean
+  date: string
+  entities: string[]
+  seen: number
+}
+export interface Inside {
+  mode: 'practice' | 'live'
+  available: boolean
+  total: number
+  records: number
+  kinds: Record<string, number>
+  facts: StoredFact[]
+  rules: string[] // the standing rules really set on this memory
+}

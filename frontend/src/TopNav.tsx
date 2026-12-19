@@ -110,7 +110,7 @@ export default function TopNav({ page, selected, cards, usage, theme, onTheme, o
           <button className="icon" aria-expanded={bell} aria-haspopup="true" aria-controls="bell-panel"
             aria-label={review.length ? `${review.length} patients need review` : 'No patients need review'}
             onClick={() => { setBell(!bell); setPatients(false) }}>
-            <Bell size={19} />{review.length > 0 && <b className="tn-badge">{review.length}</b>}
+            <Bell size={19} />{review.length > 0 && <b className="tn-badge" key={review.length}>{review.length}</b>}
           </button>
           {bell && (
             <div className="tn-menu tn-alerts" id="bell-panel">

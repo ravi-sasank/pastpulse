@@ -1,9 +1,10 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { BrainCircuit, ChevronRight, LoaderCircle, Pencil, ShieldCheck } from 'lucide-react'
 import type { DialogState } from './App'
 import AlertPanel, { headline } from './AlertPanel'
 import AskMemory from './AskMemory'
+import Inside from './Inside'
 import OrderCheck from './OrderCheck'
 import MemoryThread from './MemoryThread'
 import ReadTrace from './ReadTrace'
@@ -29,6 +30,34 @@ interface Props {
   replay: ReplayState | null
   onStep: (at: number) => void
   onCloseReplay: () => void
+}
+
+// Counts up in plain words: "just now", "3 minutes ago". It refreshes itself.
+function ago(at: string, now: number): string {
+  const seconds = Math.max(0, Math.round((now - new Date(at).getTime()) / 1000))
+  if (seconds < 45) return 'just now'
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`
+  return showTime(at)
+}
+
+function ReadStrip({ view }: { view: PatientView }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 20_000); return () => clearInterval(timer) }, [])
+  const read = view.activity.find((item) => /^Read this patient/.test(item.what))
+  const stale = !view.history_up_to_date && Boolean(read)
+  return (
+    <p className={`read-strip ${read ? (stale ? 'stale' : 'fresh') : 'none'}`}>
+      <i aria-hidden="true" />
+      <span>
+        {read
+          ? <>Memory read <time dateTime={read.at}>{ago(read.at, now)}</time>{stale ? '. Something was added since.' : '.'}</>
+          : 'Memory not read yet.'}
+      </span>
+    </p>
+  )
 }
 
 function noticeText(view: PatientView): string {
@@ -96,6 +125,7 @@ export default function Patient({
     <>
       <header className="person">
         <p><strong>{patient.name}</strong>, {patient.age}, {patient.sex}. {tieDates(patient.summary)}</p>
+        <ReadStrip view={view} />
         <p className="taking">
           Now: {list(patient.exposures)}
           {!replay && (
@@ -194,6 +224,7 @@ export default function Patient({
         <>
           <OrderCheck id={patient.id} name={patient.name} cost={orderCost} onChecked={onAsked} />
           <AskMemory id={patient.id} name={patient.name} cost={askCost} onAsked={onAsked} />
+          <Inside key={patient.id} id={patient.id} name={patient.name} />
         </>
       )}
 

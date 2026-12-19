@@ -90,6 +90,24 @@ class Agent:
                     trace["seconds"] = round(time.monotonic() - trace["started"], 1)
         return self.view(patient_id)
 
+    async def inspect(self, patient_id):
+        """Look inside this patient's Hindsight memory. Free, and changes nothing."""
+        patient = self.store.patient(patient_id)
+        inside = await self.memory.inspect(patient)
+        if inside is None:
+            return {"mode": self.memory.mode, "available": False, "total": 0,
+                    "records": 0, "kinds": {}, "facts": [], "rules": []}
+        units = inside["facts"]
+        known = {record["id"] for record in self.store.records(patient_id)}
+        units.sort(key=lambda unit: (unit["date"] == "", unit["date"], unit["text"]))
+        kinds = {}
+        for unit in units:
+            unit["from_record"] = unit["record_id"] in known
+            kinds[unit["kind"]] = kinds.get(unit["kind"], 0) + 1
+        return {"mode": self.memory.mode, "available": True, "total": len(units),
+                "records": len({u["record_id"] for u in units if u["from_record"]}),
+                "kinds": kinds, "facts": units, "rules": inside["rules"]}
+
     async def ask(self, patient_id, question):
         """Answer one free question from the patient's memory, with the records behind it."""
         async with self._locks[patient_id]:

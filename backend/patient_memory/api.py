@@ -266,6 +266,14 @@ def create_app(store=None, memory=None, max_questions=None):
         """Before a medicine is ordered, look for earlier reactions. Costs one question."""
         return await agent.check_order(patient_id, body.medicine)
 
+    @app.get("/api/patients/{patient_id}/inspect")
+    async def inspect(patient_id: Known):
+        """What Hindsight itself has stored for this patient. Free."""
+        try:
+            return await agent.inspect(patient_id)
+        except MemoryUnavailable as error:
+            raise HTTPException(502, f"Memory unavailable. {error}") from error
+
     @app.get("/api/patients/{patient_id}/trace")
     def trace(patient_id: Known):
         """The steps of the latest memory read. Free."""

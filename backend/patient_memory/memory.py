@@ -23,6 +23,20 @@ MISSION = (
     "history or judge whether the patient is fine today."
 )
 
+# Standing rules Hindsight keeps for every patient bank. They are set once and apply to
+# every answer it gives, so the safety wording does not depend on a single question.
+DIRECTIVES = [
+    ("only-the-records",
+     "Answer only from this patient's stored records. If the records do not say it, "
+     "say the records do not say it. Never fill a gap from general medical knowledge."),
+    ("no-diagnosis",
+     "Never diagnose, prescribe, recommend a treatment or say a patient is safe. "
+     "Report what happened and when. The doctor decides what to do."),
+    ("never-clearance",
+     "Never treat the absence of a record as proof of safety. Say 'no reaction is "
+     "recorded', never 'no reaction'."),
+]
+
 # Hindsight writes a text answer first and then fills these fields from it, so the
 # question asks for every field to be stated in the text.
 SCHEMA = {
@@ -195,6 +209,7 @@ class HindsightMemory:
     def __init__(self, base_url, api_key):
         from hindsight_client import Hindsight
         self.client = Hindsight(base_url=base_url, api_key=api_key, timeout=120)
+        self._ruled = set()  # banks whose standing rules are already in place
 
     async def close(self):
         await self.client.aclose()
@@ -207,6 +222,7 @@ class HindsightMemory:
             # Without this, Indian dates can move back a day.
             await try_twice(lambda: self.client.aupdate_bank_config(
                 bank_id=bank, default_timezone=TIME_ZONE))
+            await self._set_rules(bank)
             if records:
                 # Each record keeps its own id, so repeating this stores nothing twice.
                 items = [{"document_id": record["id"], "content": record["text"],
@@ -217,6 +233,41 @@ class HindsightMemory:
                                                                   items=items))
         except Exception as error:
             raise MemoryUnavailable(explain(error)) from error
+
+    async def _set_rules(self, bank):
+        """Put the standing rules on the bank once. A failure here never blocks a read."""
+        if bank in self._ruled:
+            return
+        try:
+            have = await self.client.alist_directives(bank_id=bank)
+            names = {getattr(item, "name", "") for item in (getattr(have, "items", None) or [])}
+            for name, content in DIRECTIVES:
+                if name not in names:
+                    await self.client.acreate_directive(bank_id=bank, name=name,
+                                                        content=content, priority=10)
+            self._ruled.add(bank)
+        except Exception:
+            pass
+
+    async def inspect(self, patient):
+        """What Hindsight itself stored for this patient. Free: no question is asked."""
+        try:
+            reply = await try_twice(lambda: self.client.alist_memories(
+                bank_id=patient["bank_id"], limit=200))
+        except Exception as error:
+            raise MemoryUnavailable(explain(error)) from error
+        try:  # the standing rules that are really on the bank, not the ones we meant to set
+            have = await self.client.alist_directives(bank_id=patient["bank_id"])
+            rules = [item.content for item in (getattr(have, "items", None) or [])
+                     if getattr(item, "is_active", True)]
+        except Exception:
+            rules = []
+        units = [{"id": unit.id, "text": unit.text or "", "kind": unit.fact_type or "fact",
+                 "record_id": unit.document_id or "", "date": (unit.var_date or "")[:10],
+                 "entities": [e.strip() for e in (unit.entities or "").split(",") if e.strip()],
+                 "seen": unit.proof_count or 1}
+                for unit in reply.items if (unit.state or "valid") == "valid"]
+        return {"facts": units, "rules": rules}
 
     async def read_history(self, patient, records):
         question = build_question(patient)
@@ -291,6 +342,9 @@ class PracticeMemory:
     questions_per_read = 0
     questions_per_ask = 0
     questions_per_order = 0
+
+    async def inspect(self, patient):
+        return None  # practice mode has no Hindsight inside
 
     async def close(self):
         pass

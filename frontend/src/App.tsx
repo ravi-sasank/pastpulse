@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import {
-  BrainCircuit, ClipboardList, GraduationCap, LoaderCircle, Plus, Search, ChevronRight, Keyboard, TriangleAlert, Unplug, UserPlus,
+  BrainCircuit, ClipboardList, GraduationCap, LoaderCircle, Plus, Search, ChevronRight, Keyboard, Printer, TriangleAlert, Unplug, UserPlus,
 } from 'lucide-react'
 import { api, ApiError } from './api'
 import { BACKEND_VERSION, NAME } from './brand'
@@ -91,6 +91,7 @@ export default function App() {
   const [replay, setReplay] = useState<ReplayState | null>(null)
   // What each patient's latest memory read did. Fresh means it happened in this window.
   const [traces, setTraces] = useState<Record<string, { data: Trace; fresh: boolean }>>({})
+  const [pulsed, setPulsed] = useState('') // the patient whose memory was just read
   const [toasts, setToasts] = useState<Toast[]>([])
   const notify = useCallback((text: string) => {
     const id = Date.now() + Math.random()
@@ -216,6 +217,8 @@ export default function App() {
         const data = await api.trace(id).catch(() => null)
         if (data?.steps.length) setTraces((now) => ({ ...now, [id]: { data, fresh: true } }))
         await refresh()
+        setPulsed(id)
+        setTimeout(() => setPulsed((now) => (now === id ? '' : now)), 1600)
       }
       notify(ids.length === 1 ? 'Memory read' : `Memory read for ${ids.length} patients`)
     } finally {
@@ -309,7 +312,7 @@ export default function App() {
             const { tone, Icon, text } = wardStatus(card, memoryOn)
             return (
               <button key={card.id} aria-current={card.id === selected || undefined}
-                onClick={() => attempt(() => open(card.id))}>
+                className={pulsed === card.id ? 'pulse' : undefined} onClick={() => attempt(() => open(card.id))}>
                 {card.id === selected && (
                   <motion.i layoutId="chosen" className="chosen" transition={{ type: 'spring', duration: 0.45, bounce: 0.12 }} />
                 )}
@@ -373,7 +376,11 @@ export default function App() {
             <button className="ghost" onClick={openHome}>Home</button>
             <ChevronRight size={15} aria-hidden="true" />
             <span aria-current="page">{view?.patient.name ?? '…'}</span>
+            <button className="ghost print-btn" onClick={() => window.print()} disabled={!view}>
+              <Printer size={16} />Print summary
+            </button>
           </nav>
+          <p className="print-only">{NAME} patient summary. Printed {new Date().toLocaleString('en-IN', { dateStyle: 'long', timeStyle: 'short' })}. Invented patient, for a demo.</p>
           <div className="toolbar">
             <div className="switch" role="group" aria-label="Memory">
               {[false, true].map((on) => (

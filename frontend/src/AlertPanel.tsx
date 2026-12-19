@@ -1,4 +1,5 @@
-import { Check, ChevronRight, FileText, RotateCcw, TriangleAlert } from 'lucide-react'
+import { useState } from 'react'
+import { Check, ChevronRight, FileText, Info, RotateCcw, TriangleAlert } from 'lucide-react'
 import CompareChart from './CompareChart'
 import SystemIcon from './SystemIcon'
 import { capital, isRising, list, showDate } from './format'
@@ -25,6 +26,39 @@ interface Props {
   onClear?: () => void // missing during a replay, when nothing can be changed
 }
 
+// A short account of how this alert came about: who said what, and what our code checked.
+function Why({ alert, outOfRange }: { alert: Alert; outOfRange?: string }) {
+  const [open, setOpen] = useState(false)
+  const event = alert.past_event
+  const id = `why-${alert.system.replace(/\W+/g, '-')}`
+  return (
+    <span className="why-wrap" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+      <button type="button" className="why-btn" aria-expanded={open} aria-describedby={open ? id : undefined}
+        onClick={() => setOpen(!open)} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+        onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}>
+        <Info size={16} aria-hidden="true" />Why this alert?
+      </button>
+      {open && (
+        <span className="why-tip" role="tooltip" id={id}>
+          {event ? (
+            <>
+              <span><b>1. Hindsight reported</b> {event.what_happened}, {showDate(event.date)}. It never saw today’s results.</span>
+              <span><b>2. Our code traced it</b> {event.record_id
+                ? `to a hospital record${event.date_confirmed ? ' and confirmed the date' : ', but could not confirm the date'}.`
+                : 'but found no original record. Please read the full file.'}</span>
+              <span><b>3. Our code compared today’s results</b>{outOfRange ? ` (out of range: ${outOfRange})` : ''}.
+                {event.present_again.length > 0 ? ` Present again now: ${list(event.present_again)}.` : ''}</span>
+              <span className="why-end">Code decides what counts. The doctor decides what to do.</span>
+            </>
+          ) : (
+            <span>This is a plain range check on today’s results. Memory is not involved in this one.</span>
+          )}
+        </span>
+      )}
+    </span>
+  )
+}
+
 export default function AlertPanel({ alert, outOfRange, onClear }: Props) {
   const event = alert.past_event
   const trend = comparable(alert)
@@ -43,6 +77,7 @@ export default function AlertPanel({ alert, outOfRange, onClear }: Props) {
         <p><strong>{capital(alert.system)}</strong><br />{outOfRange
           ? `Out of range: ${outOfRange}${event ? '. It also matches the past' : ''}`
           : 'In range, but it matches the past'}</p>
+        <Why alert={alert} outOfRange={outOfRange} />
         {onClear && <button className="primary" onClick={onClear}><Check size={18} />Clear alert</button>}
       </div>
       {event && (

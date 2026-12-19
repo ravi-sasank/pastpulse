@@ -424,8 +424,12 @@ def test_live_memory_uses_hindsight_correctly(tmp_path, monkeypatch):
     app = make(tmp_path, HindsightMemory("http://test", "key"))
     view = check(app, "venkat")
     assert [name for name, _ in calls] == [
-        "acreate_bank", "aupdate_bank_config", "aretain_batch", "areflect", "areflect"]
+        "acreate_bank", "aupdate_bank_config", "alist_directives", "acreate_directive",
+        "acreate_directive", "acreate_directive", "aretain_batch", "areflect", "areflect"]
     assert calls[1][1]["default_timezone"] == "Asia/Kolkata"
+    # The standing safety rules go onto the bank, once, with a priority.
+    assert {v["name"] for n, v in calls if n == "acreate_directive"} == {
+        "only-the-records", "no-diagnosis", "never-clearance"}
     evidence = view["alerts"][0]["evidence"]
     assert len(evidence) == 1 and "2.3 mg/dL" in evidence[0]["record"]["text"]
     # The screen can say which step was Hindsight and which was our own code.
@@ -554,7 +558,7 @@ def test_other_websites_cannot_change_data_or_spend_credits(tmp_path):
 def test_browser_always_checks_for_a_new_version(app):
     assert app.get("/api/patients").headers["cache-control"] == "no-store"
     assert app.get("/").headers["cache-control"] == "no-cache"
-    assert app.get("/api/status").json()["version"] == 10
+    assert app.get("/api/status").json()["version"] == 11
 
 
 def test_backup_is_complete_and_old_ones_are_removed(tmp_path):
@@ -902,3 +906,40 @@ def test_the_ward_handover_is_free_and_does_not_read_memory(tmp_path):
     app = make(tmp_path, memory)
     app.get("/api/handover")
     assert memory.asked == 0 and app.get("/api/status").json()["questions_used"] == 0
+
+
+class Inside(FakeLive):
+    """A live memory that can show what it stored, as Hindsight's listing does."""
+    async def inspect(self, patient):
+        return {"rules": ["Answer only from this patient's stored records."], "facts": [
+            {"id": "u1", "text": "Venkat had acute kidney injury after contrast dye.", "kind": "experience",
+             "record_id": "r-known", "date": "2026-03-14", "entities": ["Venkat", "contrast dye"], "seen": 2},
+            {"id": "u2", "text": "A fact from a record we do not hold.", "kind": "world",
+             "record_id": "gone", "date": "", "entities": [], "seen": 1}]}
+
+
+def test_inspect_in_practice_mode_says_nothing_is_stored(app):
+    result = app.get("/api/patients/venkat/inspect").json()
+    assert result["available"] is False and result["facts"] == []
+
+
+def test_inspect_lists_what_memory_stored_and_marks_unknown_records(tmp_path):
+    client = make(tmp_path, Inside())
+    result = client.get("/api/patients/venkat/inspect").json()
+    assert result["available"] is True and result["total"] == 2
+    assert result["kinds"] == {"experience": 1, "world": 1}
+    assert result["rules"] == ["Answer only from this patient's stored records."]
+    assert [f["from_record"] for f in result["facts"]] == [False, False]  # no record has that id
+
+
+def test_inspect_is_free_and_failure_is_not_silent(tmp_path):
+    memory = Inside()
+    client = make(tmp_path, memory)
+    client.get("/api/patients/venkat/inspect")
+    assert memory.asked == 0 and client.get("/api/status").json()["questions_used"] == 0
+
+    class Down(Inside):
+        async def inspect(self, patient):
+            raise MemoryUnavailable("Hindsight could not be reached.")
+    (tmp_path / "b").mkdir()
+    assert make(tmp_path / "b", Down()).get("/api/patients/venkat/inspect").status_code == 502
