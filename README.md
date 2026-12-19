@@ -23,6 +23,21 @@ only thing that can explain the difference is memory.
 |---|---|
 | ![All 17 results are in range](docs/images/without-memory.png) | ![Creatinine is rising, as it did before the acute kidney injury](docs/images/with-memory.png) |
 
+## What else it does
+
+| Screen | What it is for |
+|---|---|
+| **Home** | The ward at a glance: how many patients a plain range check flags, and how many memory flags |
+| **Why this alert?** | Shows the three steps behind an alert: what Hindsight reported, what our code traced, what our code compared |
+| **Check a new order** | Before a medicine is ordered, asks the patient's memory about earlier reactions to it or to a relative of it (for example, ibuprofen and diclofenac). It never says "safe": no record is not clearance |
+| **Ask memory** | A free question to one patient's memory, answered with the original records behind it |
+| **Compare** | Two patients side by side, to show why the same numbers mean different things |
+| **Ward handover** | One printable page for the next shift: who needs a look, and why |
+| **Look inside** | Free look at the facts Hindsight itself stored for a patient, and the standing rules set on that memory |
+| **How it was tested** | The real test history against Hindsight, in plain words |
+
+Press `/` anywhere to search for a patient or a page.
+
 ## Watch it learn
 
 Press **Watch it learn** to replay a patient's memory from empty, one record at a time.
@@ -72,6 +87,11 @@ Each light also has an icon and a word, so it does not depend on colour alone.
 - **Retain:** hospital records and doctors' decisions, in Indian time.
 - **Reflect:** one structured question about past harm, asked twice. Either answer can
   raise an alert, but both must be readable before the patient is shown as clear.
+- **Standing rules (directives):** every bank carries three permanent rules: answer only
+  from the records, never diagnose, and never treat a missing record as safety.
+- **Reflect for a new order and for free questions:** each with its source facts, so every
+  answer shows the records it came from.
+- **Look inside:** lists the facts Hindsight stored for a patient (free, no question asked).
 - **Evidence:** alerts link back to the original hospital record.
 - **Corrections:** a doctor can mark a remembered event as wrong. It stops raising
   alerts, and the correction is remembered too.
@@ -94,7 +114,7 @@ Each light also has an icon and a word, so it does not depend on colour alone.
 
     bash backend.sh          # practice mode, free
     bash backend.sh live     # real Hindsight, about $0.10 per history check
-    bash backend.sh test     # free tests
+    bash backend.sh test     # free tests (138)
 
 Then open http://127.0.0.1:8010 for the dashboard, or add `/docs` for the raw API. Live mode needs a Hindsight API key. `bash memory_test.sh`
 asks for it once and saves it in the hidden file `.env`, which is never uploaded.

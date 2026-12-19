@@ -44,6 +44,10 @@ The loop at the end is the learning: what a doctor decides goes back into memory
 | Reflect with a response schema | One question returns a list of past events, their dates and their causes | `memory.py`, `build_question` and `SCHEMA` |
 | Source facts | Each alert shows the original record behind it | `grounding.py`, `agent.py` |
 | Reflect mission | Report only what the records say. Never diagnose | `memory.py`, `MISSION` |
+| Directives | Three standing rules on every bank: records only, never diagnose, never treat a missing record as safety | `memory.py`, `DIRECTIVES` and `_set_rules` |
+| Reflect with source facts, free question | "Ask memory": one free-text question, shown with the records behind the answer | `memory.py`, `ask` |
+| Reflect with a second schema | "Check a new order": past reactions to a medicine or its relatives, as structured output | `memory.py`, `ORDER_SCHEMA` and `check_order` |
+| List memories | "Look inside": the facts Hindsight itself stored, which cost no question | `memory.py`, `inspect` |
 
 ## How it improves over time
 
